@@ -124,6 +124,11 @@ td.num,th.num{text-align:right;white-space:nowrap}
 .muted{color:var(--muted)}
 .empty{padding:28px;text-align:center;color:var(--muted)}
 .banner{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px;color:var(--text-2)}
+.banner.demo{display:flex;align-items:center;gap:10px;padding:6px 6px 6px 12px}
+.banner.demo .demo-txt{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.banner.demo b{color:var(--text);font-weight:600}
+.banner.demo .btn{flex:none}
+@media (max-width:600px){.banner.demo .hide-sm{display:none}}
 .hidden{display:none!important}
 .heat{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
 .heat .h{font-size:11px;color:var(--muted);text-align:center}
@@ -559,7 +564,7 @@ const S = {cfg:{saldoBanco:0,saldoEfectivo:0,fechaInicio:todayISO(),cats:JSON.pa
 let DB = null, MODE = "loading", loaded = new Set(), plansRan = false;
 const LSK = "finanzas_demo_v1";
 
-function lsSave(){ if(MODE!=="local") return; try{localStorage.setItem(LSK, JSON.stringify(S));}catch(e){} }
+function lsSave(){ if(MODE!=="local") return; try{localStorage.setItem(LSK, JSON.stringify(S));}catch(e){ dbErr({code:"quota_exceeded",e}); } }
 function lsLoad(){ try{const d=JSON.parse(localStorage.getItem(LSK)||"null"); if(d){Object.assign(S,d);} }catch(e){} }
 
 const LOGGED=new Set(["movs","fondos","aportes","planes","subs","viajes"]);
@@ -619,11 +624,46 @@ function afterSnap(timer){
   if(loaded.size>=COLLS.length+1){ clearTimeout(timer); setSync("Guardado ✓"); runPlans(); setTimeout(maybeBackup,1500); }
   schedule();
 }
-function goLocal(msg){
-  MODE="local"; lsLoad(); setSync("Guardado local");
-  document.getElementById("banner").innerHTML = `<div class="banner">${msg} Haz copias de seguridad desde Ajustes.</div>`;
-  runPlans(); schedule(); setTimeout(maybeBackup,1500);
+async function goLocal(msg){
+  MODE="local"; LOCAL_MSG=msg;
+  let fresh=false; try{ fresh=localStorage.getItem(LSK)===null; }catch(e){}
+  lsLoad(); setSync("Guardado local");
+  if(fresh) await loadDemoJson();
+  demoBanner(); applyStartPrefs();
+  runPlans(); schedule();
 }
+let LOCAL_MSG="";
+const LS_DEMO="finanzas_demo_ficticio";
+function isDemo(){ try{ return localStorage.getItem(LS_DEMO)==="1"; }catch(e){ return false; } }
+function setDemo(on){ try{ on?localStorage.setItem(LS_DEMO,"1"):localStorage.removeItem(LS_DEMO); }catch(e){} if(MODE==="local") demoBanner(); }
+function demoBanner(){
+  document.getElementById("banner").innerHTML = isDemo()
+    ? `<div class="banner demo" role="status"><span class="demo-txt"><b>Demo con datos ficticios</b><span class="hide-sm"> · Todo es inventado y se guarda solo en este navegador.</span></span><button class="btn sm" type="button" onclick="demoReset()">Empezar de cero</button></div>`
+    : `<div class="banner">${LOCAL_MSG} Haz copias de seguridad desde Ajustes.</div>`;
+}
+/* Demo pública (solo modo local, fuera de Claude): la primera vez carga demo/datos-demo.json.
+   Las fechas se adelantan meses completos para que el último día quede cerca de hoy
+   (sin pasar de hoy); runPlans/runSubs completan luego los cargos que falten. */
+async function loadDemoJson(){
+  try{
+    const r=await fetch("demo/datos-demo.json",{cache:"no-cache"}); if(!r.ok) return;
+    const D=await r.json(); if(!D||!D.generado||!Array.isArray(D.movs)) return;
+    const t=todayISO(); let k=0; while(addMonths(D.generado,k+1)<=t) k++;
+    const sh=f=>k?addMonths(f,k):f;
+    const walk=v=>{
+      if(typeof v==="string") return v.replace(/\d{4}-\d{2}-\d{2}/g,sh);
+      if(Array.isArray(v)) return v.map(walk);
+      if(v&&typeof v==="object"){ const o={}; for(const key in v) o[key]=walk(v[key]);
+        if(typeof v.fecha==="string"&&typeof v.ts==="number") o.ts=v.ts+(parseISO(o.fecha)-parseISO(v.fecha));
+        return o; }
+      return v; };
+    const d=walk(D);
+    S.cfg=Object.assign(emptyCfg(),d.cfg);
+    ["movs","fondos","precios","aportes","planes","subs","viajes"].forEach(c=>{ S[c]=Array.isArray(d[c])?d[c]:[]; });
+    lsSave(); setDemo(true);
+  }catch(e){ console.warn("demo",e); }
+}
+function demoReset(){ confirmBox("Se borrarán todos los datos ficticios de la demo: movimientos, fondos, aportaciones, planes, suscripciones, viajes, historial y saldos. Podrás empezar a usar la app con tus propios datos, que se guardarán solo en este navegador.", async()=>{ try{ await wipeEverything(); toast("Todo borrado: empieza de cero"); }catch(e){ console.error(e); toast("No se pudieron borrar todos los datos"); } },{title:"¿Empezar de cero?",verb:"Borrar todo y empezar"}); }
 
 /* ================= HELPERS ================= */
 function todayISO(){ const d=new Date(); return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10); }
@@ -2104,7 +2144,7 @@ async function makeBackup(manual){
   if(manual) toast("Copia de seguridad guardada");
 }
 async function maybeBackup(){
-  if(BK_DONE) return; BK_DONE=true;
+  if(BK_DONE||MODE!=="db") return; BK_DONE=true; /* en modo local la copia quedaría en el mismo navegador y llenaría su almacenamiento */
   if(!S.movs.length&&!S.fondos.length) return;
   const last=backupList()[0]; if(!last||last.fecha<=addDays(todayISO(),-7)) await makeBackup(false);
 }
@@ -2120,7 +2160,7 @@ function downloadBackup(f){ const j=backupJSON(f); if(j) saveFile(`Mis_Finanzas_
 function rBackups(){
   const l=backupList();
   document.getElementById("s-bk").innerHTML=(l.length?`<table><tbody>${l.map(b=>`<tr><td><b>${fmtDate(b.fecha)}</b><div class="muted" style="font-size:12px">${fmtN(b.size/1024,0)} KB${b.ok?"":" · incompleta"}</div></td><td class="num" style="white-space:nowrap"><button class="btn sm" onclick="downloadBackup('${b.fecha}')">Descargar</button> <button class="btn sm" onclick="restoreBackup('${b.fecha}')">Restaurar</button></td></tr>`).join("")}</tbody></table>`:`<div class="muted">Aún no hay copias. Se hará una automáticamente al abrir la app.</div>`)
-    +`<div class="actions" style="justify-content:space-between;align-items:center"><span class="muted" style="font-size:12px">Se guarda una copia cada semana en la nube y se conservan las 8 últimas. Borrar todos los datos no borra las copias.</span><button class="btn sm" onclick="makeBackup(true)">Hacer copia ahora</button></div>`;
+    +`<div class="actions" style="justify-content:space-between;align-items:center"><span class="muted" style="font-size:12px">${MODE==="db"?"Se guarda una copia cada semana en la nube y se conservan las 8 últimas.":"En esta vista las copias se guardan en este navegador: usa Descargar para tener una copia fuera."}</span><button class="btn sm" onclick="makeBackup(true)">Hacer copia ahora</button></div>`;
 }
 
 /* ================= 17 · RESUMEN SEMANAL ================= */
@@ -2168,14 +2208,14 @@ function emptyCfg(){ return {saldoBanco:0,saldoEfectivo:0,saldoTrade:0,saldoPens
 async function wipeEverything(){
   for(const c of COLLS) await bulkDelAll(c);
   S.cfg=emptyCfg(); await saveCfg();
-  CHAT=[]; UNDO=null;
+  CHAT=[]; UNDO=null; setDemo(false);
 }
 function demoWipe(){ confirmBox("Se borrarán todos los movimientos, fondos, aportaciones, planes, suscripciones, viajes, historial, consejos, copias de seguridad automáticas y saldos de esta app. No se puede deshacer.", async()=>{ toast("Borrando…"); try{ await wipeEverything(); toast("Todos los datos borrados"); }catch(e){ console.error(e); toast("No se pudieron borrar todos los datos"); } },{title:"¿Borrar todos los datos?",verb:"Borrar todo"}); }
 function demoLoad(){ confirmBox("Se borrarán los datos que haya ahora en la app y se cargarán 3 años de datos inventados para probarla. Puede tardar un poco.", async()=>{
   toast("Cargando datos de ejemplo…");
   try{ await wipeEverything(); const d=demoData(); S.cfg=d.cfg; await saveCfg();
     for(const c of ["fondos","precios","planes","subs","viajes","aportes","movs"]) await bulkSet(c,d[c]);
-    UNDO=null; toast("Datos de ejemplo cargados"); }
+    UNDO=null; if(MODE==="local") setDemo(true); toast("Datos de ejemplo cargados"); }
   catch(e){ console.error(e); toast("No se pudieron cargar todos los datos"); }
  },{title:"¿Cargar datos de ejemplo?",verb:"Cargar datos",danger:false}); }
 function demoData(){
